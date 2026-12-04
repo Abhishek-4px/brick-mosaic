@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brick Mosaic Generator</title>
+<script src="jspdf.umd.min.js"></script><!-- jsPDF 2.5.1, bundled so the app works offline -->
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e3e1dc; --accent:#c8321e; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif }
+  header, main { max-width:1100px; margin:0 auto; padding:16px }
+  h1 { margin:8px 0 0; font-size:24px } header p { margin:2px 0 0; color:var(--muted) }
+  h2 { font-size:16px; margin:0 0 10px }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px }
+  .row { display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start }
+  canvas { max-width:100%; height:auto; display:block }
+  #crop { width:420px; border-radius:6px; background:#ddd; cursor:grab; touch-action:none }
+  .controls { display:grid; gap:10px; min-width:220px; flex:1 }
+  label { display:grid; gap:2px; font-size:13px; color:var(--muted) }
+  input[type=range] { width:100% }
+  button { font:inherit; padding:9px 14px; border-radius:7px; border:1px solid var(--ink); background:var(--ink); color:#fff; cursor:pointer }
+  button.ghost { background:transparent; color:var(--ink) }
+  #mosaic { width:576px; border-radius:4px }
+  #panels { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+  figure { margin:0 } figcaption { font-size:13px; color:var(--muted); margin-bottom:4px }
+  table { border-collapse:collapse; width:100%; font-size:13px }
+  th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line) }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums }
+  .sw { display:inline-block; width:14px; height:14px; border-radius:3px; border:1px solid #0003; vertical-align:-2px }
+  .hint { color:var(--muted); font-size:13px; margin:6px 0 0 }
+  @media (max-width:640px) { #panels { grid-template-columns:1fr } #crop { width:100% } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Photo → Brick Mosaic</h1>
+  <p>48 × 48 studs, built on four 24 × 24 baseplates</p>
+</header>
+<main>
+  <section>
+    <h2>1. Upload and adjust</h2>
+    <input type="file" id="file" accept="image/jpeg,image/png">
+    <div class="row" id="edit" hidden style="margin-top:12px">
+      <div>
+        <canvas id="crop" width="480" height="480"></canvas>
+        <p class="hint">Drag to reposition. The square is exactly what becomes the mosaic.</p>
+      </div>
+      <div class="controls">
+        <label>Zoom <input type="range" id="zoom" min="1" max="4" step="0.01" value="1"></label>
+        <label>Brightness <input type="range" id="bri" min="50" max="150" value="100"></label>
+        <label>Contrast <input type="range" id="con" min="50" max="150" value="100"></label>
+        <label>Saturation <input type="range" id="sat" min="50" max="200" value="100"></label>
+        <label>Dithering (smooths colour bands) <input type="range" id="dither" min="0" max="100" value="40"></label>
+        <label style="display:flex;gap:6px;align-items:center;color:var(--ink)"><input type="checkbox" id="auto" checked> Auto-enhance (fixes dull or misty photos)</label>
+        <button class="ghost" id="reset">Reset adjustments</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="out" hidden>
+    <section>
+      <h2>2. Mosaic preview (48 × 48)</h2>
+      <canvas id="mosaic" width="576" height="576"></canvas>
+      <p class="hint">Dashed lines mark the four baseplates. The preview updates as you adjust the photo.</p>
+    </section>
+    <section>
+      <h2>3. Baseplates (4 × 24 × 24)</h2>
+      <div id="panels"></div>
+    </section>
+    <section>
+      <h2>4. Parts list</h2>
+      <p id="total"></p>
+      <div class="row" style="margin-bottom:12px">
+        <button id="csv">Download parts list (CSV)</button>
+        <button id="pdf">Download building instructions (PDF)</button>
+      </div>
+      <table id="parts"></table>
+    </section>
+  </div>
+</main>
+
+<script>
+// Palette: edit or extend this list. Code = position in the list (1-based).
+const PALETTE = [
+  ["White","#F4F4F4"],["Light Gray","#A0A5A9"],["Medium Gray","#898788"],["Dark Gray","#6C6E68"],["Charcoal","#3E3C39"],
+  ["Black","#1B1B1B"],["Red","#C91A09"],["Dark Red","#720E0F"],["Salmon","#F2705E"],["Coral","#FF698F"],
+  ["Pink","#FC97AC"],["Light Pink","#FECCCF"],["Dark Pink","#C870A0"],["Magenta","#923978"],["Lavender","#E1D5ED"],
+  ["Medium Lavender","#AC78BA"],["Plum","#81007B"],["Dark Purple","#3F3691"],["Orange","#FE8A18"],["Dark Orange","#A95500"],
+  ["Yellow","#F2CD37"],["Bright Yellow","#FFF03A"],["Pale Yellow","#FBE696"],["Tan","#E4CD9E"],["Dark Tan","#958A73"],
+  ["Light Skin","#F6D7B3"],["Medium Skin","#D09168"],["Deep Skin","#AA7D55"],["Brown","#6B3F22"],["Reddish Brown","#582A12"],
+  ["Dark Brown","#352100"],["Lime","#BBE90B"],["Pale Green","#DFEEA5"],["Olive","#9B9A5A"],["Bright Green","#4B9F4A"],
+  ["Green","#237841"],["Dark Green","#184632"],["Sage","#A0BCAC"],["Teal","#008F9B"],["Aqua","#B3D7D1"],
+  ["Medium Azure","#36AEBF"],["Dark Azure","#078BC9"],["Sky Blue","#9FC3E9"],["Medium Blue","#5A93DB"],["Blue","#0055BF"],
+  ["Slate Blue","#6074A1"],["Dark Blue","#0A3463"],["Navy","#1B2A44"],["Violet","#4354A3"],["Sand Rose","#D67572"],
+  ["Dark Olive","#4A4A14"],["Moss","#6B7524"],["Olive Drab","#8C9A2A"],["Chartreuse","#B3B81E"],
+];
+
+const N = 48, H = 24, S = 480;               // studs per side, studs per panel, crop viewport px
+const PANELS = [["A","Top-left",0,0],["B","Top-right",0,H],["C","Bottom-left",H,0],["D","Bottom-right",H,H]];
+const $ = id => document.getElementById(id);
+const crop = $("crop"), work = document.createElement("canvas");
+
+const hexRgb = h => { const n = parseInt(h.slice(1),16); return [n>>16&255, n>>8&255, n&255]; };
+const lum = ([r,g,b]) => 0.299*r + 0.587*g + 0.114*b;
+function lab([r,g,b]) {                      // sRGB -> CIELAB (D65)
+  const f = v => (v/=255) <= 0.04045 ? v/12.92 : ((v+0.055)/1.055)**2.4;
+  const R=f(r), G=f(g), B=f(b);
+  const g3 = t => t > 0.008856 ? Math.cbrt(t) : 7.787*t + 16/116;
+  const x = g3((R*0.4124+G*0.3576+B*0.1805)/0.95047), y = g3(R*0.2126+G*0.7152+B*0.0722), z = g3((R*0.0193+G*0.1192+B*0.9505)/1.08883);
+  return [116*y-16, 500*(x-y), 200*(y-z)];
+}
+const pal = PALETTE.map(([name,hex],i) => { const rgb = hexRgb(hex); return {code:i+1, name, hex, rgb, lab:lab(rgb)}; });
+function de2000([L1,a1,b1], [L2,a2,b2]) {   // CIEDE2000 colour difference (perceptual, better on hue than plain Lab distance)
+  const rad = Math.PI/180, C7 = c => Math.sqrt(c**7 / (c**7 + 25**7));
+  const G = 0.5 * (1 - C7((Math.hypot(a1,b1) + Math.hypot(a2,b2)) / 2));
+  const A1 = a1*(1+G), A2 = a2*(1+G), C1 = Math.hypot(A1,b1), C2 = Math.hypot(A2,b2);
+  const hue = (x,y) => { const t = Math.atan2(y,x)/rad; return t < 0 ? t+360 : t; };
+  const h1 = hue(A1,b1), h2 = hue(A2,b2);
+  let dh = h2 - h1; if (C1*C2 === 0) dh = 0; else if (dh > 180) dh -= 360; else if (dh < -180) dh += 360;
+  const dH = 2*Math.sqrt(C1*C2)*Math.sin(dh*rad/2), Lm = (L1+L2)/2, Cm = (C1+C2)/2;
+  let hm = h1 + h2; if (C1*C2 !== 0) { if (Math.abs(h1-h2) > 180) hm += hm < 360 ? 360 : -360; hm /= 2; }
+  const T = 1 - 0.17*Math.cos((hm-30)*rad) + 0.24*Math.cos(2*hm*rad) + 0.32*Math.cos((3*hm+6)*rad) - 0.20*Math.cos((4*hm-63)*rad);
+  const SL = 1 + 0.015*(Lm-50)**2/Math.sqrt(20+(Lm-50)**2), SC = 1 + 0.045*Cm, SH = 1 + 0.015*Cm*T;
+  const RT = -Math.sin(60*Math.exp(-(((hm-275)/25)**2))*rad) * 2*C7(Cm);
+  return Math.sqrt(((L2-L1)/SL)**2 + ((C2-C1)/SC)**2 + (dH/SH)**2 + RT*((C2-C1)/SC)*(dH/SH));
+}
+function nearest(rgb) {
+  const L = lab(rgb); let best = 0, bd = Infinity;
+  pal.forEach((p,i) => { const d = de2000(L, p.lab); if (d < bd) { bd = d; best = i; } });
+  return best;
+}
+// Self-check: published CIEDE2000 test pair (Sharma et al. 2005, pair 1) must give 2.0425.
+console.assert(Math.abs(de2000([50,2.6772,-79.7751],[50,0,-82.7485]) - 2.0425) < 1e-3, "CIEDE2000 formula broken");
+
+let img = null, base = 1, scale = 1, ox = 0, oy = 0, grid = [];
+
+function load(src) {
+  const im = new Image();
+  im.onload = () => {
+    img = im; base = S / Math.min(im.width, im.height); scale = base; $("zoom").value = 1;
+    ox = (S - im.width*scale)/2; oy = (S - im.height*scale)/2;
+    $("edit").hidden = $("out").hidden = false; update();
+  };
+  im.src = src;
+}
+window.loadImage = load;
+$("file").onchange = e => { const f = e.target.files[0]; if (f) load(URL.createObjectURL(f)); };
+
+function clampPos() {
+  ox = Math.min(0, Math.max(S - img.width*scale, ox));
+  oy = Math.min(0, Math.max(S - img.height*scale, oy));
+}
+$("zoom").oninput = e => {
+  const cx = (S/2 - ox)/scale, cy = (S/2 - oy)/scale;   // keep the centre point fixed
+  scale = base * e.target.value; ox = S/2 - cx*scale; oy = S/2 - cy*scale; update();
+};
+$("bri").oninput = $("con").oninput = $("sat").oninput = $("dither").oninput = $("auto").onchange = () => update();
+$("reset").onclick = () => { $("bri").value = $("con").value = $("sat").value = 100; $("dither").value = 40; $("auto").checked = true; update(); };
+let drag = null;
+crop.onpointerdown = e => { if (!img) return; drag = [e.clientX, e.clientY]; crop.setPointerCapture(e.pointerId); };
+crop.onpointermove = e => {
+  if (!drag) return;
+  const k = S / crop.getBoundingClientRect().width;
+  ox += (e.clientX - drag[0])*k; oy += (e.clientY - drag[1])*k; drag = [e.clientX, e.clientY]; update();
+};
+crop.onpointerup = crop.onpointercancel = () => drag = null;
+
+function update() {
+  clampPos();
+  const b = $("bri").value/100, c = $("con").value/100, s = $("sat").value/100, dither = $("dither").value/100;
+  const ctx = crop.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0,0,S,S);
+  ctx.drawImage(img, ox, oy, img.width*scale, img.height*scale);
+  crop.style.filter = `brightness(${b}) contrast(${c}) saturate(${s})`;   // same formulas as below
+
+  // Sample the crop at 8x8 px per stud, average each block, then adjust and match.
+  const W = N*8, k = W/S; work.width = work.height = W;
+  const wc = work.getContext("2d", {willReadFrequently:true});
+  wc.imageSmoothingQuality = "high"; wc.fillStyle = "#fff"; wc.fillRect(0,0,W,W);
+  wc.drawImage(img, ox*k, oy*k, img.width*scale*k, img.height*scale*k);
+  const d = wc.getImageData(0,0,W,W).data;
+  const adj = v => (v*b - 128)*c + 128, clamp = v => Math.max(0, Math.min(255, v));
+  const luma = (r,g,bl) => 0.2126*r + 0.7152*g + 0.0722*bl;   // CSS saturate() luma
+  const raw = new Float32Array(N*N*3);
+  for (let gy = 0; gy < N; gy++) for (let gx = 0; gx < N; gx++) {
+    let r = 0, g = 0, bl = 0;
+    for (let dy = 0; dy < 8; dy++) for (let dx = 0; dx < 8; dx++) {
+      const i = ((gy*8+dy)*W + gx*8+dx)*4; r += d[i]; g += d[i+1]; bl += d[i+2];
+    }
+    const i = (gy*N+gx)*3; raw[i] = r/64; raw[i+1] = g/64; raw[i+2] = bl/64;
+  }
+  // Auto-enhance: stretch the 2nd–98th percentile of brightness to full range (same map on all channels keeps hue).
+  let lo = 0, hi = 255;
+  if ($("auto").checked) {
+    const L = Array.from({length:N*N}, (_, i) => luma(raw[i*3], raw[i*3+1], raw[i*3+2])).sort((x,y) => x-y);
+    lo = L[Math.floor(N*N*0.02)]; hi = L[Math.floor(N*N*0.98)];
+    if (hi - lo < 8) { lo = 0; hi = 255; }
+  }
+  const px = new Float32Array(N*N*3);
+  for (let i = 0; i < N*N; i++) {
+    const [r,g,bl] = [0,1,2].map(k => adj((raw[i*3+k] - lo) * 255/(hi - lo))), l = luma(r,g,bl);
+    px[i*3] = l + (r-l)*s; px[i*3+1] = l + (g-l)*s; px[i*3+2] = l + (bl-l)*s;
+  }
+  // Match each stud to the palette. Dithering spreads part of each stud's colour error to its neighbours
+  // (Floyd–Steinberg, serpentine rows), so gradients come out as a mix of tiles instead of hard bands.
+  grid = new Array(N*N);
+  for (let y = 0; y < N; y++) {
+    const dir = y % 2 ? -1 : 1;
+    for (let n = 0; n < N; n++) {
+      const x = dir > 0 ? n : N-1-n, i = y*N + x;
+      const rgb = [clamp(px[i*3]), clamp(px[i*3+1]), clamp(px[i*3+2])], p = nearest(rgb);
+      grid[i] = p;
+      if (!dither) continue;
+      for (const [dx, dy, w] of [[1,0,7/16],[-1,1,3/16],[0,1,5/16],[1,1,1/16]]) {
+        const nx = x + dx*dir, ny = y + dy;
+        if (nx < 0 || nx >= N || ny >= N) continue;
+        const j = (ny*N+nx)*3;
+        for (let k = 0; k < 3; k++) px[j+k] += (rgb[k] - pal[p].rgb[k]) * w * dither;
+      }
+    }
+  }
+  drawMosaic(); drawPanels(); drawParts();
+}
+
+const cell = (r0, c0, r, c) => pal[grid[(r0+r)*N + c0+c]];
+
+function drawMosaic() {
+  const ctx = $("mosaic").getContext("2d"), t = 12, W = N*t;
+  ctx.fillStyle = "#111"; ctx.fillRect(0,0,W,W);
+  grid.forEach((p,i) => { ctx.fillStyle = pal[p].hex; ctx.fillRect((i%N)*t+0.5, Math.floor(i/N)*t+0.5, t-1, t-1); });
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.setLineDash([6,4]); ctx.beginPath();
+  ctx.moveTo(W/2,0); ctx.lineTo(W/2,W); ctx.moveTo(0,W/2); ctx.lineTo(W,W/2); ctx.stroke(); ctx.setLineDash([]);
+}
+
+function drawPanels() {
+  const box = $("panels");
+  if (!box.children.length) box.innerHTML = PANELS.map(([L,name]) =>
+    `<figure><figcaption>Panel ${L} · ${name}</figcaption><canvas width="480" height="480"></canvas></figure>`).join("");
+  PANELS.forEach(([,,r0,c0], k) => {
+    const ctx = box.children[k].querySelector("canvas").getContext("2d"), t = 20;
+    ctx.fillStyle = "#111"; ctx.fillRect(0,0,480,480);
+    ctx.font = "9px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (let r = 0; r < H; r++) for (let c = 0; c < H; c++) {
+      const p = cell(r0,c0,r,c);
+      ctx.fillStyle = p.hex; ctx.fillRect(c*t+0.5, r*t+0.5, t-1, t-1);
+      ctx.fillStyle = lum(p.rgb) > 140 ? "#000" : "#fff"; ctx.fillText(p.code, c*t+t/2, r*t+t/2+0.5);
+    }
+  });
+}
+
+function tally() {   // per-colour counts for each panel + total, most-used first
+  const t = pal.map(() => [0,0,0,0]);
+  PANELS.forEach(([,,r0,c0], k) => { for (let r = 0; r < H; r++) for (let c = 0; c < H; c++) t[grid[(r0+r)*N+c0+c]][k]++; });
+  const rows = pal.map((p,i) => ({...p, per:t[i], n:t[i].reduce((a,b)=>a+b)})).filter(p => p.n).sort((a,b) => b.n - a.n);
+  console.assert(rows.reduce((s,p) => s+p.n, 0) === N*N, "tile count must equal 48x48");
+  return rows;
+}
+
+function drawParts() {
+  const rows = tally();
+  $("total").textContent = `${(N*N).toLocaleString()} tiles in ${rows.length} colours (576 per baseplate).`;
+  $("parts").innerHTML = `<tr><th>Code</th><th>Colour</th><th>Hex</th>${PANELS.map(p=>`<th class="n">${p[0]}</th>`).join("")}<th class="n">Total</th></tr>` +
+    rows.map(p => `<tr><td>${p.code}</td><td><span class="sw" style="background:${p.hex}"></span> ${p.name}</td><td>${p.hex}</td>${p.per.map(v=>`<td class="n">${v}</td>`).join("")}<td class="n"><b>${p.n}</b></td></tr>`).join("");
+}
+
+function save(blob, name) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+$("csv").onclick = () => {
+  const rows = tally();
+  const lines = ["Code,Colour,Hex,Panel A (top-left),Panel B (top-right),Panel C (bottom-left),Panel D (bottom-right),Total",
+    ...rows.map(p => [p.code, `"${p.name}"`, p.hex, ...p.per, p.n].join(",")),
+    `,Total,,${[0,1,2,3].map(k => rows.reduce((s,p) => s+p.per[k], 0)).join(",")},${N*N}`];
+  save(new Blob([lines.join("\n")], {type:"text/csv"}), "mosaic-parts-list.csv");
+};
+
+$("pdf").onclick = () => {
+  const doc = new window.jspdf.jsPDF({unit:"mm", format:"a4"}), rows = tally();
+  const title = (t, sub) => { doc.setTextColor(0); doc.setFontSize(16); doc.text(t, 105, 16, {align:"center"}); doc.setFontSize(9); if (sub) doc.text(sub, 105, 22, {align:"center"}); };
+
+  // Page 1: full mosaic + layout + how to build
+  title("Brick mosaic: building instructions", `48 × 48 studs on four 24 × 24 baseplates · ${N*N} tiles · ${rows.length} colours`);
+  const m = 3.5, x0 = 21, y0 = 30;
+  grid.forEach((p,i) => { doc.setFillColor(...pal[p].rgb); doc.rect(x0+(i%N)*m, y0+Math.floor(i/N)*m, m, m, "F"); });
+  doc.setDrawColor(255); doc.setLineWidth(0.6);
+  doc.line(x0+84, y0, x0+84, y0+168); doc.line(x0, y0+84, x0+168, y0+84);
+  doc.setFontSize(20); doc.setTextColor(255);
+  PANELS.forEach(([L,,r0,c0]) => doc.text(L, x0+c0*m+42, y0+r0*m+42, {align:"center", baseline:"middle"}));
+  doc.setTextColor(0); doc.setFontSize(10);
+  ["How to build",
+   "1. Lay the four baseplates in a 2 × 2 square: A top-left, B top-right, C bottom-left, D bottom-right.",
+   "2. Sort tiles by colour code using the parts list (page 2). It also shows how many of each go on each plate.",
+   "3. Build each plate from its own page. Row 1 is the top edge, column 1 the left edge.",
+   "4. The number in each square is the colour code. Thick lines every 8 studs help you keep your place.",
+   "5. Join the plates. The picture lines up across the seams."].forEach((t,i) => doc.text(t, 21, 210 + i*6));
+
+  // Page 2: parts list
+  doc.addPage(); title("Parts list", "Tiles per colour, split by baseplate");
+  const cols = [21, 31, 45, 95, 120, 137, 154, 171, 188];
+  let y = 32;
+  const header = () => { doc.setFontSize(8); doc.setFont(undefined,"bold");
+    ["Code","","Colour","Hex","A","B","C","D","Total"].forEach((h,i) => doc.text(h, cols[i], y, i > 3 ? {align:"right"} : undefined));
+    doc.setFont(undefined,"normal"); y += 5; };
+  header();
+  rows.forEach(p => {
+    if (y > 285) { doc.addPage(); y = 20; header(); }
+    doc.setFillColor(...p.rgb); doc.setDrawColor(150); doc.setLineWidth(0.1); doc.rect(cols[1], y-3, 4, 4, "FD");
+    [String(p.code), "", p.name, p.hex, ...p.per.map(String), String(p.n)].forEach((v,i) => i !== 1 && doc.text(v, cols[i], y, i > 3 ? {align:"right"} : undefined));
+    y += 5.2;
+  });
+  doc.setFont(undefined,"bold"); doc.text("Total", cols[2], y+1);
+  [0,1,2,3].forEach(k => doc.text(String(rows.reduce((s,p)=>s+p.per[k],0)), cols[4+k], y+1, {align:"right"}));
+  doc.text(String(N*N), cols[8], y+1, {align:"right"}); doc.setFont(undefined,"normal");
+
+  // Pages 3-6: one page per baseplate
+  PANELS.forEach(([L,name,r0,c0], k) => {
+    doc.addPage();
+    title(`Baseplate ${L}: ${name}`, `Rows ${r0+1}–${r0+H} and columns ${c0+1}–${c0+H} of the full mosaic`);
+    const s = 7.2, gx = 19, gy = 32;
+    doc.setFontSize(6); doc.setTextColor(90);
+    for (let i = 0; i < H; i++) {
+      doc.text(String(i+1), gx+i*s+s/2, gy-1.5, {align:"center"});
+      doc.text(String(i+1), gx-1.5, gy+i*s+s/2, {align:"right", baseline:"middle"});
+    }
+    doc.setLineWidth(0.1); doc.setDrawColor(110); doc.setFontSize(7);
+    for (let r = 0; r < H; r++) for (let c = 0; c < H; c++) {
+      const p = cell(r0,c0,r,c), x = gx+c*s, yy = gy+r*s;
+      doc.setFillColor(...p.rgb); doc.rect(x, yy, s, s, "FD");
+      doc.setTextColor(lum(p.rgb) > 140 ? 0 : 255);
+      doc.text(String(p.code), x+s/2, yy+s/2, {align:"center", baseline:"middle"});
+    }
+    doc.setLineWidth(0.5); doc.setDrawColor(0);
+    for (let i = 0; i <= H; i += 8) { doc.line(gx+i*s, gy, gx+i*s, gy+H*s); doc.line(gx, gy+i*s, gx+H*s, gy+i*s); }
+    // Legend: colours on this plate
+    doc.setTextColor(0); doc.setFontSize(9); doc.text(`Tiles for plate ${L} (576 total)`, gx, gy+H*s+8);
+    doc.setFontSize(7.5);
+    rows.filter(p => p.per[k]).forEach((p,i) => {
+      const lx = gx + (i % 4)*44, ly = gy+H*s+14 + Math.floor(i/4)*5;
+      doc.setFillColor(...p.rgb); doc.setLineWidth(0.1); doc.setDrawColor(150); doc.rect(lx, ly-3, 3.5, 3.5, "FD");
+      doc.text(`${p.code}  ${p.name}  × ${p.per[k]}`, lx+5, ly);
+    });
+  });
+  doc.save("mosaic-building-instructions.pdf");
+};
+</script>
+</body>
+</html>
